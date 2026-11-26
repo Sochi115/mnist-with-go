@@ -15,7 +15,8 @@ import (
 func main() {
 	fmt.Println("Parsing train data...")
 
-	inputs, labels := makeInputsAndLabels("data/train.csv")
+	// inputs, labels := makeInputsAndLabelsIris("data/train.csv")
+	inputs, labels := makeInputsAndLabelsMnist("data/mnist_train.csv")
 
 	_, inputCols := inputs.Dims()
 	_, labelCols := labels.Dims()
@@ -23,9 +24,9 @@ func main() {
 	config := neuralNetConfig{
 		inputNeurons:       inputCols,
 		outputNeurons:      labelCols,
-		numEpochs:          5000,
-		learningRate:       0.3,
-		hiddenLayerConfigs: []layerConfig{{inputCols, 16}, {16, 16}},
+		numEpochs:          500,
+		learningRate:       0.1,
+		hiddenLayerConfigs: []layerConfig{{inputCols, 32}, {32, 16}},
 	}
 
 	fmt.Println("Training...")
@@ -37,7 +38,7 @@ func main() {
 
 	fmt.Println("Parsing test data...")
 	// Parse test data
-	testInputs, testLabels := makeInputsAndLabels("data/test.csv")
+	testInputs, testLabels := makeInputsAndLabelsMnist("data/mnist_test.csv")
 
 	fmt.Println("Predicting...")
 	// Make predictions
@@ -50,16 +51,9 @@ func main() {
 	var truePosNeg int
 	numPreds, _ := predictions.Dims()
 	for i := range numPreds {
-		labelRow := mat.Row(nil, i, testLabels)
-		var species int
-		for idx, label := range labelRow {
-			if label == 1.0 {
-				species = idx
-				break
-			}
-		}
-
-		if predictions.At(i, species) == floats.Max(mat.Row(nil, i, predictions)) {
+		actualClass := floats.MaxIdx(mat.Row(nil, i, testLabels))
+		predictedClass := floats.MaxIdx(mat.Row(nil, i, predictions))
+		if predictedClass == actualClass {
 			truePosNeg++
 		}
 	}
@@ -69,7 +63,7 @@ func main() {
 	fmt.Printf("\nAccuracy = %0.2f\n\n", accuracy)
 }
 
-func makeInputsAndLabels(filename string) (*mat.Dense, *mat.Dense) {
+func makeInputsAndLabelsIris(filename string) (*mat.Dense, *mat.Dense) {
 	f, err := os.Open(filename)
 	if err != nil {
 		log.Fatal(err)
@@ -118,5 +112,62 @@ func makeInputsAndLabels(filename string) (*mat.Dense, *mat.Dense) {
 
 	inputs := mat.NewDense(numSamples, 4, inputsData)
 	labels := mat.NewDense(numSamples, 3, labelsData)
+	return inputs, labels
+}
+
+func makeInputsAndLabelsMnist(filename string) (*mat.Dense, *mat.Dense) {
+	f, err := os.Open(filename)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer f.Close()
+
+	reader := csv.NewReader(f)
+	reader.FieldsPerRecord = 785
+
+	rawCSVData, err := reader.ReadAll()
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	numSamples := len(rawCSVData) - 1
+	inputsData := make([]float64, 784*numSamples)
+	labelsData := make([]float64, 10*numSamples)
+
+	var inputsIndex int
+	var labelsIndex int
+
+	for idx, record := range rawCSVData {
+		// skip header
+		if idx == 0 {
+			continue
+		}
+
+		// Loop over each value in a row
+		for i, val := range record {
+
+			if i == 0 {
+				parsedVal, err := strconv.ParseInt(val, 10, 64)
+				if err != nil {
+					log.Fatal(err)
+				}
+
+				labelsData[labelsIndex*10+int(parsedVal)] = 1.0
+				labelsIndex++
+				continue
+			}
+
+			parsedVal, err := strconv.ParseFloat(val, 64)
+			if err != nil {
+				log.Fatal(err)
+			}
+
+			inputsData[inputsIndex] = parsedVal / 255
+			inputsIndex++
+		}
+	}
+
+	inputs := mat.NewDense(numSamples, 784, inputsData)
+	labels := mat.NewDense(numSamples, 10, labelsData)
 	return inputs, labels
 }
