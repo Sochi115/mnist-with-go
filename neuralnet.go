@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand"
+	"sync"
 	"time"
 
 	"gonum.org/v1/gonum/floats"
@@ -67,8 +68,8 @@ func (nn *neuralNet) train(x, y *mat.Dense) error {
 func (nn *neuralNet) backpropagate(inputFeatures, labels *mat.Dense, layers []*layer) error {
 	batchSize := 64
 
-	applySigmoid := func(_, _ int, v float64) float64 { return sigmoid(v) }
-	applySigmoidPrime := func(_, _ int, v float64) float64 { return sigmoidPrime(v) }
+	applyActivation := func(_, _ int, v float64) float64 { return sigmoid(v) }
+	applyActivationPrime := func(_, _ int, v float64) float64 { return sigmoidPrime(v) }
 
 	rowNum := labels.RawMatrix().Rows
 	labelCols := labels.RawMatrix().Cols
@@ -82,90 +83,97 @@ func (nn *neuralNet) backpropagate(inputFeatures, labels *mat.Dense, layers []*l
 		labels.PermuteRows(perm, false)
 
 		batchNums := int(math.Ceil(float64(rowNum) / float64(batchSize)))
+		var wg sync.WaitGroup
 
 		for batchNum := range batchNums {
-
-			startRow := batchNum * batchSize
-			endRow := int(math.Min(float64(startRow+batchSize), float64(rowNum)))
-
-			inputBatch := mat.DenseCopyOf(inputFeatures.Slice(startRow, endRow, 0, featureCols))
-			labelBatch := mat.DenseCopyOf(labels.Slice(startRow, endRow, 0, labelCols))
-
-			activationLayers := make([]*mat.Dense, len(layers))
-			deltaLayers := make([]*mat.Dense, len(layers))
-
-			// Forward pass: each layer applies weights and bias, then sigmoid.
-			for idx, activations := range activationLayers {
-
-				// First layer reads raw input; later layers read previous output.
-				var inputs *mat.Dense
-				if idx == 0 {
-					inputs = inputBatch
-				} else {
-					inputs = activationLayers[idx-1]
-				}
-
-				hl := layers[idx]
-				applyBiases := func(_, col int, v float64) float64 { return v + hl.biases.At(0, col) }
-
-				if activations == nil {
-					activationLayers[idx] = new(mat.Dense)
-					activations = activationLayers[idx]
-				}
-
-				activations.Mul(inputs, hl.weights)
-				activations.Apply(applyBiases, activations)
-				activations.Apply(applySigmoid, activations)
-			}
-
-			// Backward pass: start with output error, then pass each error
-			// backward through the next layer's weights.
-			// error for layer[x] is stored in the `deltaLayers[x]`
-			for j := len(layers) - 1; j >= 0; j-- {
-				propogated := new(mat.Dense)
-
-				// Output error starts with label minus prediction.
-				if j == len(layers)-1 {
-					propogated.Sub(labelBatch, activationLayers[j])
-				} else {
-					propogated.Mul(deltaLayers[j+1], layers[j+1].weights.T())
-				}
-
-				// Sigmoid derivative scales error by how much this output can change.
-				slope := new(mat.Dense)
-				slope.Apply(applySigmoidPrime, activationLayers[j])
-
-				if deltaLayers[j] == nil {
-					deltaLayers[j] = new(mat.Dense)
-				}
-
-				deltaLayers[j].MulElem(propogated, slope)
-			}
-
-			// Adjust weights using each layer's input and error. Adjust biases
-			// using summed errors. These gradients sum across examples, not average.
-
-			scale := nn.config.learningRate / float64(endRow-startRow)
-			for layerIdx, layer := range layers {
-				weightAdjustments := new(mat.Dense)
-				if layerIdx == 0 {
-					weightAdjustments.Mul(inputBatch.T(), deltaLayers[layerIdx])
-				} else {
-					weightAdjustments.Mul(activationLayers[layerIdx-1].T(), deltaLayers[layerIdx])
-				}
-				weightAdjustments.Scale(scale, weightAdjustments)
-
-				layer.weights.Add(layer.weights, weightAdjustments)
-
-				biasAdjustment, err := sumAlongAxis(0, deltaLayers[layerIdx])
-				if err != nil {
-					return err
-				}
-				biasAdjustment.Scale(scale, biasAdjustment)
-				layer.biases.Add(layer.biases, biasAdjustment)
-
-			}
+			wg.Add(1)
+			go nn.newMethod(&wg, batchNum, batchSize, rowNum, inputFeatures, featureCols, labels, labelCols, layers, applyActivation, applyActivationPrime)
 		}
+
+	}
+	return nil
+}
+
+func (nn *neuralNet) newMethod(wg *sync.WaitGroup, batchNum int, batchSize int, rowNum int, inputFeatures *mat.Dense, featureCols int, labels *mat.Dense, labelCols int, layers []*layer, applyActivation func(_ int, _ int, v float64) float64, applyActivationPrime func(_ int, _ int, v float64) float64) error {
+	defer wg.Done()
+	startRow := batchNum * batchSize
+	endRow := int(math.Min(float64(startRow+batchSize), float64(rowNum)))
+
+	inputBatch := mat.DenseCopyOf(inputFeatures.Slice(startRow, endRow, 0, featureCols))
+	labelBatch := mat.DenseCopyOf(labels.Slice(startRow, endRow, 0, labelCols))
+
+	activationLayers := make([]*mat.Dense, len(layers))
+	deltaLayers := make([]*mat.Dense, len(layers))
+
+	// Forward pass: each layer applies weights and bias, then sigmoid.
+	for idx, activations := range activationLayers {
+
+		// First layer reads raw input; later layers read previous output.
+		var inputs *mat.Dense
+		if idx == 0 {
+			inputs = inputBatch
+		} else {
+			inputs = activationLayers[idx-1]
+		}
+
+		hl := layers[idx]
+		applyBiases := func(_, col int, v float64) float64 { return v + hl.biases.At(0, col) }
+
+		if activations == nil {
+			activationLayers[idx] = new(mat.Dense)
+			activations = activationLayers[idx]
+		}
+
+		activations.Mul(inputs, hl.weights)
+		activations.Apply(applyBiases, activations)
+		activations.Apply(applyActivation, activations)
+	}
+
+	// Backward pass: start with output error, then pass each error
+	// backward through the next layer's weights.
+	// error for layer[x] is stored in the `deltaLayers[x]`
+	for j := len(layers) - 1; j >= 0; j-- {
+		propogated := new(mat.Dense)
+
+		// Output error starts with label minus prediction.
+		if j == len(layers)-1 {
+			propogated.Sub(labelBatch, activationLayers[j])
+		} else {
+			propogated.Mul(deltaLayers[j+1], layers[j+1].weights.T())
+		}
+
+		// Sigmoid derivative scales error by how much this output can change.
+		slope := new(mat.Dense)
+		slope.Apply(applyActivationPrime, activationLayers[j])
+
+		if deltaLayers[j] == nil {
+			deltaLayers[j] = new(mat.Dense)
+		}
+
+		deltaLayers[j].MulElem(propogated, slope)
+	}
+
+	// Adjust weights using each layer's input and error. Adjust biases
+	// using summed errors. These gradients sum across examples, not average.
+
+	scale := nn.config.learningRate / float64(endRow-startRow)
+	for layerIdx, layer := range layers {
+		weightAdjustments := new(mat.Dense)
+		if layerIdx == 0 {
+			weightAdjustments.Mul(inputBatch.T(), deltaLayers[layerIdx])
+		} else {
+			weightAdjustments.Mul(activationLayers[layerIdx-1].T(), deltaLayers[layerIdx])
+		}
+		weightAdjustments.Scale(scale, weightAdjustments)
+
+		layer.weights.Add(layer.weights, weightAdjustments)
+
+		biasAdjustment, err := sumAlongAxis(0, deltaLayers[layerIdx])
+		if err != nil {
+			return err
+		}
+		biasAdjustment.Scale(scale, biasAdjustment)
+		layer.biases.Add(layer.biases, biasAdjustment)
 
 	}
 	return nil

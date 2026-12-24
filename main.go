@@ -1,12 +1,12 @@
 package main
 
 import (
-	// "encoding/csv"
 	"encoding/csv"
 	"fmt"
 	"log"
 	"os"
 	"strconv"
+	"time"
 
 	"gonum.org/v1/gonum/floats"
 	"gonum.org/v1/gonum/mat"
@@ -15,7 +15,6 @@ import (
 func main() {
 	fmt.Println("Parsing train data...")
 
-	// inputs, labels := makeInputsAndLabelsIris("data/train.csv")
 	inputs, labels := makeInputsAndLabelsMnist("data/mnist_train.csv")
 
 	_, inputCols := inputs.Dims()
@@ -32,9 +31,14 @@ func main() {
 	fmt.Println("Training...")
 	// Training
 	network := newNetwork(config)
+
+	start := time.Now()
 	if err := network.train(inputs, labels); err != nil {
 		log.Fatal(err)
 	}
+
+	elapsed := time.Since(start)
+	fmt.Printf("Training took %s\n", elapsed)
 
 	fmt.Println("Parsing test data...")
 	// Parse test data
